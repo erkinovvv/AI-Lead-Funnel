@@ -1,0 +1,252 @@
+{
+  "name": "AI Lead Funnel MVP",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "6f0b2b6e-7e8f-4a48-8d63-2f2eb1f84101",
+      "name": "Webhook Lead Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-900, 0],
+      "webhookId": "ai-lead-funnel-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst required = ['name', 'contact', 'request', 'budget'];\nconst missing = required.filter((field) => !String(body[field] || '').trim());\nif (missing.length) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\nconst lead = {\n  name: String(body.name).trim().slice(0, 80),\n  contact: String(body.contact).trim().slice(0, 120),\n  request: String(body.request).trim().slice(0, 2000),\n  budget: String(body.budget).trim().slice(0, 80),\n};\nif (lead.name.length < 2 || lead.contact.length < 3 || lead.request.length < 10) {\n  throw new Error('Invalid lead payload: name/contact/request is too short');\n}\nreturn [{ json: { lead } }];"
+      },
+      "id": "6b8db33d-1cd0-42b9-a0e5-eefedac8b370",
+      "name": "Validate Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-660, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GROQ_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.GROQ_MODEL || 'llama-3.3-70b-versatile', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: 'Ты AI sales assistant. Квалифицируй входящий лид. Ответь только валидным JSON с полями score number 1-10, segment hot|warm|cold, summary string, next_action string. Пиши по-русски.' }, { role: 'user', content: `Имя: ${$('Validate Lead').first().json.lead.name}\\nКонтакт: ${$('Validate Lead').first().json.lead.contact}\\nБюджет: ${$('Validate Lead').first().json.lead.budget}\\nЗапрос: ${$('Validate Lead').first().json.lead.request}` }] }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "d9f50f93-a8a6-4acd-b2ac-f670e1717dd3",
+      "name": "Groq Qualify Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-420, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Validate Lead').first().json.lead;\nconst content = $json.choices?.[0]?.message?.content;\nif (!content) {\n  throw new Error('Groq response has no message content');\n}\nconst cleaned = content.replace(/```json|```/g, '').trim();\nlet qualification;\ntry {\n  qualification = JSON.parse(cleaned);\n} catch (error) {\n  throw new Error(`Cannot parse Groq JSON: ${cleaned}`);\n}\nconst score = Number(qualification.score);\nconst segment = String(qualification.segment || '').toLowerCase();\nif (!Number.isInteger(score) || score < 1 || score > 10) {\n  throw new Error('Invalid AI score');\n}\nif (!['hot', 'warm', 'cold'].includes(segment)) {\n  throw new Error('Invalid AI segment');\n}\nreturn [{\n  json: {\n    lead,\n    qualification: {\n      score,\n      segment,\n      summary: String(qualification.summary || '').slice(0, 1200),\n      next_action: String(qualification.next_action || '').slice(0, 500),\n    },\n  },\n}];"
+      },
+      "id": "78d36ff4-1d9e-49b2-98c6-c72f8bc1300e",
+      "name": "Parse Qualification JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-180, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/api/leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{$env.INTERNAL_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lead: $json.lead, qualification: $json.qualification }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "81591230-2592-44d3-9432-9b0bc61dd2d3",
+      "name": "Save Lead To API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [60, 0]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{$env.GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{$env.GOOGLE_SHEET_NAME || 'Leads'}}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "7a0fe5a1-ae5c-4e62-b458-cc1a3eadb677",
+      "name": "Append To Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [320, -220],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.MANAGER_TELEGRAM_CHAT_ID, parse_mode: 'HTML', text: `<b>Новый лид #${$json.id}</b> · ${$json.qualification.segment}\n<b>Score:</b> ${$json.qualification.score}/10\n\n<b>Имя:</b> ${$json.lead.name}\n<b>Контакт:</b> ${$json.lead.contact}\n<b>Бюджет:</b> ${$json.lead.budget}\n\n<b>Запрос:</b> ${$json.lead.request}\n\n<b>AI summary:</b> ${$json.qualification.summary}\n<b>Next action:</b> ${$json.qualification.next_action}`, reply_markup: { inline_keyboard: [[{ text: '🆕 Новый', callback_data: `status:${$json.id}:new` }, { text: '🔄 В работе', callback_data: `status:${$json.id}:in_progress` }], [{ text: '✅ Закрыт', callback_data: `status:${$json.id}:closed` }]] } }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "8b842f4b-1f4d-48d7-9461-381dd9b7ad12",
+      "name": "Telegram Notify Manager",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [320, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a539eb25-ece7-464e-971e-bc90f27c2f5f",
+              "leftValue": "={{$json.lead.contact}}",
+              "rightValue": "^-?\\d{5,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c8cdb92b-5d4c-44a1-a016-34b6143ba29d",
+      "name": "Is Telegram Chat ID",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [320, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.lead.contact, parse_mode: 'HTML', text: `Здравствуйте, ${$json.lead.name}! Спасибо за заявку.\n\nAI уже оценил запрос: <b>${$json.qualification.segment}</b>, score <b>${$json.qualification.score}/10</b>.\n\nКратко: ${$json.qualification.summary}\n\nСледующий шаг: ${$json.qualification.next_action}` }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "0d5c1325-1d8a-446d-8573-cec090c118e5",
+      "name": "Telegram Auto Reply Client",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [580, 120]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, lead_id: $json.id, segment: $json.qualification.segment, score: $json.qualification.score } }}",
+        "options": {}
+      },
+      "id": "ea7cf0f2-939a-4461-a6db-aa5de4a4af89",
+      "name": "Respond To Landing",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [580, 420]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook Lead Intake": {
+      "main": [[{ "node": "Validate Lead", "type": "main", "index": 0 }]]
+    },
+    "Validate Lead": {
+      "main": [[{ "node": "Groq Qualify Lead", "type": "main", "index": 0 }]]
+    },
+    "Groq Qualify Lead": {
+      "main": [
+        [{ "node": "Parse Qualification JSON", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Qualification JSON": {
+      "main": [[{ "node": "Save Lead To API", "type": "main", "index": 0 }]]
+    },
+    "Save Lead To API": {
+      "main": [
+        [
+          { "node": "Append To Google Sheets", "type": "main", "index": 0 },
+          { "node": "Telegram Notify Manager", "type": "main", "index": 0 },
+          { "node": "Is Telegram Chat ID", "type": "main", "index": 0 },
+          { "node": "Respond To Landing", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Is Telegram Chat ID": {
+      "main": [
+        [{ "node": "Telegram Auto Reply Client", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "6d0a527b-2688-4ac2-9e9d-0928d717a63e",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "AILeadFunnelMVP",
+  "tags": []
+}
